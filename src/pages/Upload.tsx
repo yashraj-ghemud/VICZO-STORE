@@ -1,309 +1,237 @@
-import * as React from "react";
-import { useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
-import { Smartphone, Globe, UploadCloud, CheckCircle2 } from "lucide-react";
-import { Button } from "@/components/ui/Button";
-import { Card, CardContent } from "@/components/ui/Card";
-import { cn } from "@/lib/utils";
-import { db, auth } from "@/firebase";
-import { collection, addDoc } from "firebase/firestore";
+import { AnimatePresence, motion } from 'motion/react';
+import { CheckCircle2, Globe, Smartphone } from 'lucide-react';
+import { useCallback, useMemo, useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
+import { signIn, useAuth } from '@/app/useAuth';
+import { useStation } from '@/app/useStation';
+import { toLinkPassport, toPassport } from '@/data/passport';
+import { APP_CATEGORIES, SITE_CATEGORIES } from '@/data/types';
+import { scanApk } from '@/sentinel/client';
+import type { ApkReport, Stage } from '@/sentinel/types';
+import { inspectLink } from '@/sentinel/url/inspect';
+import { slugify } from '@/lib/format';
+import { cn } from '@/lib/cn';
+import { TrustRing } from '@/components/TrustRing';
+import { Button, Eyebrow, VerdictBadge } from '@/components/ui';
 
-enum OperationType {
-  CREATE = 'create',
-  UPDATE = 'update',
-  DELETE = 'delete',
-  LIST = 'list',
-  GET = 'get',
-  WRITE = 'write',
+const field = 'w-full rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3 text-sm text-ink outline-none transition focus:border-ember/60 focus:bg-white/[0.05] placeholder:text-ink-3';
+
+function Label({ children, hint }: { children: string; hint?: string }) {
+  return (
+    <span className="mb-1.5 flex items-baseline justify-between">
+      <span className="hud text-[10px] text-ink-2">{children}</span>
+      {hint && <span className="text-[11px] text-ink-3">{hint}</span>}
+    </span>
+  );
 }
 
-interface FirestoreErrorInfo {
-  error: string;
-  operationType: OperationType;
-  path: string | null;
-  authInfo: {
-    userId: string | undefined;
-    email: string | undefined;
-    emailVerified: boolean | undefined;
-    isAnonymous: boolean | undefined;
-    tenantId: string | null | undefined;
-    providerInfo: {
-      providerId: string;
-      displayName: string | null;
-      email: string | null;
-      photoUrl: string | null;
-    }[];
-  }
-}
-
-function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email || undefined,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo: auth.currentUser?.providerData.map(provider => ({
-        providerId: provider.providerId,
-        displayName: provider.displayName,
-        email: provider.email,
-        photoUrl: provider.photoURL
-      })) || []
-    },
-    operationType,
-    path
-  }
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
-}
-
-export function Upload() {
-  const [type, setType] = useState<"app" | "website" | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isSuccess, setIsSuccess] = useState(false);
+export default function Upload() {
+  useStation('forge');
+  const { user, ready } = useAuth();
+  const [kind, setKind] = useState<'app' | 'site' | null>(null);
+  const [report, setReport] = useState<ApkReport | null>(null);
+  const [stage, setStage] = useState<Stage | null>(null);
+  const [scanErr, setScanErr] = useState<string | null>(null);
+  const [form, setForm] = useState({ name: '', tagline: '', description: '', category: '', url: '', download_url: '', tags: '' });
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  const set = (k: keyof typeof form) => (e: { target: { value: string } }) => setForm((f) => ({ ...f, [k]: e.target.value }));
+  const link = useMemo(() => (kind === 'site' && form.url.trim() ? inspectLink(form.url) : null), [kind, form.url]);
 
-  const [name, setName] = useState("");
-  const [tagline, setTagline] = useState("");
-  const [description, setDescription] = useState("");
-  const [packageName, setPackageName] = useState("");
-  const [version, setVersion] = useState("");
-  const [url, setUrl] = useState("");
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!auth.currentUser) { setError("You must be signed in to upload."); return; }
-    setIsSubmitting(true);
-    setError(null);
+  const onFile = useCallback(async (file: File) => {
+    setScanErr(null);
+    setReport(null);
     try {
-      const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)+/g, "");
-      if (type === "app") {
-        await addDoc(collection(db, "apps"), {
-          name, slug, tagline, description,
-          package_name: packageName, version,
-          developer_id: auth.currentUser.uid,
-          developer_name: auth.currentUser.displayName || "Unknown Developer",
-          icon_url: "https://picsum.photos/seed/" + slug + "/200/200",
-          screenshots: [
-            "https://picsum.photos/seed/" + slug + "1/400/800",
-            "https://picsum.photos/seed/" + slug + "2/400/800",
-            "https://picsum.photos/seed/" + slug + "3/400/800"
-          ],
-          apk_url: "#", min_android: "Android 8.0+",
-          size_bytes: Math.floor(Math.random() * 100000000),
-          category: "Tools", tags: ["New", "App"],
-          downloads: 0, rating_avg: 0, rating_count: 0,
-          is_verified: false, is_featured: false,
-          created_at: new Date().toISOString()
-        });
-      } else {
-        await addDoc(collection(db, "websites"), {
-          name, slug, tagline, description, url,
-          developer_id: auth.currentUser.uid,
-          developer_name: auth.currentUser.displayName || "Unknown Developer",
-          thumbnail_url: "https://picsum.photos/seed/" + slug + "/800/400",
-          screenshots: [
-            "https://picsum.photos/seed/" + slug + "1/800/400",
-            "https://picsum.photos/seed/" + slug + "2/800/400"
-          ],
-          category: "Tools", tags: ["New", "Website"],
-          tech_stack: ["React", "Tailwind"],
-          views: 0, rating_avg: 0, rating_count: 0,
-          is_verified: false, is_featured: false,
-          created_at: new Date().toISOString()
-        });
-      }
-      setIsSuccess(true);
-    } catch (err: any) {
-      handleFirestoreError(err, OperationType.CREATE, type === "app" ? "apps" : "websites");
+      const r = await scanApk(file, file.name, (s) => setStage(s));
+      setReport(r);
+      setForm((f) => ({ ...f, name: f.name || r.identity.label }));
+    } catch (e) {
+      setScanErr((e as Error).message);
     } finally {
-      setIsSubmitting(false);
+      setStage(null);
+    }
+  }, []);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!user) return;
+    setError(null);
+    if (kind === 'app' && !report) return setError('Drop your APK first so Sentinel can build the passport.');
+    const dl = kind === 'app' ? form.download_url.trim() : form.url.trim();
+    if (!/^https:\/\//i.test(dl)) return setError('Links must start with https://');
+    setBusy(true);
+    try {
+      const [{ db, describeFirebaseError }, { addDoc, collection }] = await Promise.all([import('@/firebase'), import('firebase/firestore')]);
+      const slug = `${slugify(form.name)}-${Math.random().toString(36).slice(2, 6)}`;
+      const common = {
+        slug,
+        name: form.name.trim().slice(0, 80),
+        tagline: form.tagline.trim().slice(0, 140),
+        description: form.description.trim().slice(0, 4000),
+        category: form.category || 'Tools',
+        tags: form.tags.split(',').map((t) => t.trim()).filter(Boolean).slice(0, 8),
+        screenshots: [],
+        developer_id: user.uid,
+        developer_name: user.displayName || 'Independent developer',
+        created_at: new Date().toISOString(),
+        is_verified: false,
+        is_featured: false,
+      };
+      try {
+        if (kind === 'app' && report) {
+          await addDoc(collection(db, 'apps'), {
+            ...common,
+            download_url: dl,
+            package_name: report.identity.packageName,
+            version: report.identity.versionName ?? '',
+            size_bytes: report.file.size,
+            passport: toPassport(report),
+          });
+        } else {
+          await addDoc(collection(db, 'websites'), { ...common, url: dl, tech_stack: [], link_report: link ? toLinkPassport(link) : null });
+        }
+        setDone(`/${kind === 'app' ? 'app' : 'website'}/${slug}`);
+      } catch (err) {
+        setError(describeFirebaseError(err));
+      }
+    } finally {
+      setBusy(false);
     }
   };
 
-  if (isSuccess) {
+  if (done) {
     return (
-      <div className="container mx-auto px-4 pt-28 pb-24 text-center max-w-md">
-        <motion.div
-          initial={{ scale: 0.8, opacity: 0 }}
-          animate={{ scale: 1, opacity: 1 }}
-          transition={{ type: "spring", bounce: 0.45 }}
-          className="w-20 h-20 bg-[var(--color-secondary-light)] rounded-full flex items-center justify-center mx-auto mb-6"
-        >
-          <CheckCircle2 className="w-10 h-10 text-[var(--color-success)]" />
+      <main id="main" className="container-x flex min-h-[90svh] flex-col items-center justify-center pt-28 text-center">
+        <motion.div initial={{ scale: 0.5, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ type: 'spring', stiffness: 180, damping: 12 }}>
+          <CheckCircle2 className="h-16 w-16 text-safe" />
         </motion.div>
-        <h1 style={{ fontFamily: "'DM Serif Display', serif" }} className="text-3xl font-normal mb-3 text-[var(--color-text-primary)]">
-          Submitted!
-        </h1>
-        <p className="text-[var(--color-text-secondary)] mb-8 text-sm leading-relaxed">
-          Your {type === "app" ? "app" : "website"} has been submitted and is under review. Usually takes 24–48 hours.
-        </p>
-        <Button onClick={() => window.location.href = "/"} className="w-full bg-[var(--color-primary)] text-white border-0">
-          Return to Home
-        </Button>
-      </div>
+        <h1 className="display mt-6 text-5xl">Forged.</h1>
+        <p className="mt-3 max-w-md text-ink-2">Your listing is live with its passport. Anyone can now verify their download against your fingerprint.</p>
+        <Link to={done} className="mt-8 rounded-full bg-ember px-6 py-3 text-sm font-medium text-void">
+          Open your listing
+        </Link>
+      </main>
     );
   }
 
-  const inputCls = "w-full h-10 px-3 rounded-lg bg-[var(--color-bg-input)] border border-[var(--color-border-default)] focus:border-[var(--color-border-active)] focus:outline-none focus:ring-1 focus:ring-[var(--color-primary)]/30 transition-colors text-sm text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)]";
-
   return (
-    <div className="container mx-auto px-4 pt-14 pb-24 max-w-2xl">
-      <div className="text-center mb-10">
-        <h1 style={{ fontFamily: "'DM Serif Display', serif" }} className="text-4xl font-normal mb-3 text-[var(--color-text-primary)]">
-          Share with the Community
+    <main id="main" className="relative min-h-[100svh] pb-24 pt-28">
+      <div className="container-x max-w-3xl">
+        <Eyebrow tone="ember">The Forge</Eyebrow>
+        <h1 className="display mt-5 text-[clamp(2.2rem,5vw,4.2rem)]">
+          Publish <span className="serif-accent font-normal tracking-normal text-ember-light">with proof.</span>
         </h1>
-        <p className="text-[var(--color-text-secondary)] text-sm">
-          Upload your APK or submit your website to reach thousands of users.
-        </p>
-      </div>
+        <p className="mt-4 text-ink-2">Your APK is analysed in your browser to build its Trust Passport. We store the passport and your https download link — never the file.</p>
 
-      <AnimatePresence mode="wait">
-        {!type ? (
-          <motion.div
-            key="selection"
-            initial={{ opacity: 0, y: 16 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.97 }}
-            className="grid grid-cols-1 md:grid-cols-2 gap-4"
-          >
-            <Card
-              className="card-glow cursor-pointer hover:border-[var(--color-border-hover)] transition-colors"
-              onClick={() => setType("app")}
-            >
-              <CardContent className="p-7 flex flex-col items-center text-center gap-4">
-                <div className="w-14 h-14 rounded-2xl bg-[var(--color-primary)] flex items-center justify-center text-white shadow-[0_4px_20px_rgba(193,123,80,0.35)]">
-                  <Smartphone className="w-7 h-7" />
-                </div>
-                <div>
-                  <h3 style={{ fontFamily: "'DM Serif Display', serif" }} className="text-xl font-normal mb-1.5 text-[var(--color-text-primary)]">
-                    Upload APK
-                  </h3>
-                  <p className="text-[var(--color-text-muted)] text-xs leading-relaxed">
-                    Share your Android app with the world. Free hosting and distribution.
-                  </p>
-                </div>
-              </CardContent>
-            </Card>
-
-            <Card
-              className="card-glow cursor-pointer hover:border-[var(--color-border-hover)] transition-colors"
-              onClick={() => setType("website")}
-            >
-              <CardContent className="p-7 flex flex-col items-center text-center gap-4">
-                <div className="w-14 h-14 rounded-2xl bg-[var(--color-secondary-light)] border border-[rgba(91,138,107,0.3)] flex items-center justify-center">
-                  <Globe className="w-7 h-7 text-[var(--color-secondary)]" />
-                </div>
-                <div>
-                  <h3 style={{ fontFamily: "'DM Serif Display', serif" }} className="text-xl font-normal mb-1.5 text-[var(--color-text-primary)]">
-                    Submit Website
-                  </h3>
-                  <p className="text-[var(--color-text-muted)] text-xs leading-relaxed">
-                    Showcase your web app, portfolio, or tool to developers.
-                  </p>
-                </div>
-              </CardContent>
-            </Card>
-          </motion.div>
+        {!ready ? null : !user ? (
+          <div className="glass-strong mt-10 rounded-3xl p-8 text-center">
+            <p className="font-display text-xl font-bold">Sign in to publish</p>
+            <p className="mt-2 text-sm text-ink-3">Listings are tied to your Google account so only you can edit them.</p>
+            <Button className="mt-6" onClick={() => void signIn().then((e) => e && setError(e))}>
+              Sign in with Google
+            </Button>
+            {error && <p className="mt-3 text-sm text-danger">{error}</p>}
+          </div>
         ) : (
-          <motion.div
-            key="form"
-            initial={{ opacity: 0, y: 16 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="bg-[var(--color-bg-card)] border border-[var(--color-border-default)] rounded-2xl p-6 md:p-8 shadow-sm"
-          >
-            <div className="flex items-center justify-between mb-7 pb-5 border-b border-[var(--color-border-default)]">
-              <h2 style={{ fontFamily: "'DM Serif Display', serif" }} className="text-2xl font-normal flex items-center gap-3 text-[var(--color-text-primary)]">
-                {type === "app"
-                  ? <Smartphone className="w-5 h-5 text-[var(--color-primary)]" />
-                  : <Globe className="w-5 h-5 text-[var(--color-secondary)]" />
-                }
-                {type === "app" ? "Upload APK" : "Submit Website"}
-              </h2>
-              <Button variant="ghost" size="sm" onClick={() => setType(null)} className="text-xs">
-                Change
-              </Button>
+          <>
+            <div className="mt-10 grid gap-3 sm:grid-cols-2">
+              {(
+                [
+                  ['app', 'An Android app', 'Drop the APK — Sentinel builds its passport.', Smartphone],
+                  ['site', 'A website', 'Paste the URL — Link X-ray checks it live.', Globe],
+                ] as const
+              ).map(([k, t, b, Icon]) => (
+                <button key={k} onClick={() => setKind(k)} className={cn('glass rounded-3xl p-6 text-left transition', kind === k ? 'border-ember/60 bg-ember/10' : 'hover:border-white/25')}>
+                  <Icon className={cn('h-6 w-6', k === 'app' ? 'text-ember' : 'text-tide')} />
+                  <p className="mt-3 font-display text-lg font-bold">{t}</p>
+                  <p className="mt-1 text-sm text-ink-3">{b}</p>
+                </button>
+              ))}
             </div>
 
-            <form onSubmit={handleSubmit} className="space-y-5">
-              {error && (
-                <div className="p-3.5 rounded-lg bg-[rgba(217,95,95,0.08)] border border-[rgba(217,95,95,0.3)] text-[var(--color-danger)] text-sm">
-                  {error}
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-[var(--color-text-muted)] uppercase tracking-wide">Name</label>
-                  <input required value={name} onChange={e => setName(e.target.value)} type="text" className={inputCls} placeholder="e.g. NovaCam" />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-[var(--color-text-muted)] uppercase tracking-wide">Tagline</label>
-                  <input required value={tagline} onChange={e => setTagline(e.target.value)} type="text" className={inputCls} placeholder="Short description" />
-                </div>
-              </div>
-
-              {type === "app" ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-medium text-[var(--color-text-muted)] uppercase tracking-wide">Package Name</label>
-                    <input required value={packageName} onChange={e => setPackageName(e.target.value)} type="text" className={inputCls} placeholder="com.example.app" />
+            <AnimatePresence mode="wait">
+              {kind && (
+                <motion.form key={kind} onSubmit={submit} initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="glass-strong mt-6 space-y-5 rounded-3xl p-6 sm:p-8">
+                  {kind === 'app' && (
+                    <div>
+                      <Label hint="Analysed locally">APK file</Label>
+                      <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-white/15 px-4 py-8 text-center hover:border-ember/50">
+                        <input type="file" accept=".apk" className="hidden" onChange={(e) => e.target.files?.[0] && void onFile(e.target.files[0])} />
+                        <span className="text-sm text-ink">{stage ? `Sentinel: ${stage}…` : report ? report.file.name : 'Choose your APK'}</span>
+                        <span className="text-xs text-ink-3">Package, version and label are filled in for you.</span>
+                      </label>
+                      {scanErr && <p className="mt-2 text-sm text-danger">{scanErr}</p>}
+                      {report && (
+                        <div className="mt-4 flex items-center gap-4 rounded-2xl bg-white/[0.03] p-4">
+                          <TrustRing score={report.score} grade={report.grade} verdict={report.verdict} size={64} stroke={5} />
+                          <div className="min-w-0 text-sm">
+                            <p className="truncate font-mono text-xs text-ink-3">{report.identity.packageName} · v{report.identity.versionName}</p>
+                            <div className="mt-1.5">
+                              <VerdictBadge verdict={report.verdict} />
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <label>
+                      <Label>Name</Label>
+                      <input required maxLength={80} value={form.name} onChange={set('name')} className={field} />
+                    </label>
+                    <label>
+                      <Label>Category</Label>
+                      <select value={form.category} onChange={set('category')} className={field}>
+                        <option value="" className="bg-obsidian-900">Choose…</option>
+                        {(kind === 'app' ? APP_CATEGORIES : SITE_CATEGORIES).map((c) => (
+                          <option key={c} className="bg-obsidian-900">
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
                   </div>
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-medium text-[var(--color-text-muted)] uppercase tracking-wide">Version</label>
-                    <input required value={version} onChange={e => setVersion(e.target.value)} type="text" className={inputCls} placeholder="1.0.0" />
+                  <label className="block">
+                    <Label hint="140 characters">Tagline</Label>
+                    <input required maxLength={140} value={form.tagline} onChange={set('tagline')} className={field} />
+                  </label>
+                  {kind === 'app' ? (
+                    <label className="block">
+                      <Label hint="https only">Download link</Label>
+                      <input required type="url" placeholder="https://github.com/you/app/releases/…" value={form.download_url} onChange={set('download_url')} className={field} />
+                    </label>
+                  ) : (
+                    <label className="block">
+                      <Label hint="https only">Website URL</Label>
+                      <input required type="url" placeholder="https://" value={form.url} onChange={set('url')} className={field} />
+                      {link && (
+                        <p className="mt-2 flex items-center gap-2 text-xs text-ink-3">
+                          Link X-ray: <VerdictBadge verdict={link.verdict} /> {link.score}/100
+                        </p>
+                      )}
+                    </label>
+                  )}
+                  <label className="block">
+                    <Label>Description</Label>
+                    <textarea required rows={4} maxLength={4000} value={form.description} onChange={set('description')} className={cn(field, 'resize-none')} />
+                  </label>
+                  <label className="block">
+                    <Label hint="comma separated">Tags</Label>
+                    <input value={form.tags} onChange={set('tags')} className={field} />
+                  </label>
+                  {error && <p className="rounded-2xl border border-danger/30 bg-danger/10 px-4 py-3 text-sm text-danger" role="alert">{error}</p>}
+                  <div className="flex justify-end">
+                    <Button type="submit" size="lg" disabled={busy || (kind === 'app' && !report)}>
+                      {busy ? 'Forging…' : 'Publish with passport'}
+                    </Button>
                   </div>
-                </div>
-              ) : (
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-[var(--color-text-muted)] uppercase tracking-wide">Website URL</label>
-                  <input required value={url} onChange={e => setUrl(e.target.value)} type="url" className={inputCls} placeholder="https://" />
-                </div>
+                </motion.form>
               )}
-
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-[var(--color-text-muted)] uppercase tracking-wide">Description</label>
-                <textarea
-                  required value={description} onChange={e => setDescription(e.target.value)}
-                  rows={4}
-                  className="w-full p-3 rounded-lg bg-[var(--color-bg-input)] border border-[var(--color-border-default)] focus:border-[var(--color-border-active)] focus:outline-none focus:ring-1 focus:ring-[var(--color-primary)]/30 transition-colors resize-none text-sm text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)]"
-                  placeholder="Full description…"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-[var(--color-text-muted)] uppercase tracking-wide">
-                  {type === "app" ? "APK File" : "Thumbnail Image"}
-                </label>
-                <div className="border-2 border-dashed border-[var(--color-border-default)] rounded-xl p-8 text-center hover:border-[var(--color-border-hover)] hover:bg-[var(--color-primary-light)] transition-all cursor-pointer">
-                  <UploadCloud className="w-8 h-8 mx-auto text-[var(--color-text-muted)] mb-3" />
-                  <p className="text-sm text-[var(--color-text-secondary)] font-medium">
-                    Drag and drop, or click to browse
-                  </p>
-                  <p className="text-xs text-[var(--color-text-muted)] mt-1">
-                    {type === "app" ? "Max size: 500 MB (.apk)" : "Max size: 5 MB (.png, .jpg)"}
-                  </p>
-                </div>
-              </div>
-
-              <div className="pt-5 border-t border-[var(--color-border-default)] flex flex-col-reverse sm:flex-row justify-end gap-3">
-                <Button type="button" variant="ghost" onClick={() => setType(null)} className="w-full sm:w-auto text-sm">
-                  Cancel
-                </Button>
-                <Button
-                  type="submit"
-                  disabled={isSubmitting}
-                  className="w-full sm:w-auto min-w-[110px] bg-[var(--color-primary)] hover:bg-[var(--color-primary-dark)] text-white border-0 text-sm"
-                >
-                  {isSubmitting ? "Submitting…" : "Submit"}
-                </Button>
-              </div>
-            </form>
-          </motion.div>
+            </AnimatePresence>
+          </>
         )}
-      </AnimatePresence>
-    </div>
+      </div>
+    </main>
   );
 }
