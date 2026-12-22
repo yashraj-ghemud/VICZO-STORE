@@ -1,3 +1,5 @@
+![A scanner beam passes over a sealed app package and reveals what is inside](.github/readme-assets/hero.svg)
+
 # VICZO Store
 
 **See inside every app before it sees inside you.**
